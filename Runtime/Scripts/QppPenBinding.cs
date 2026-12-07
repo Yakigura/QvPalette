@@ -51,6 +51,9 @@ namespace Yakigura.QvPalette
         /// </summary>
         public bool IsHeldInLeftHand =>
             Utilities.IsValid(penPickup) && penPickup.currentHand == VRC_Pickup.PickupHand.Left;
+        /// <summary>右手で持っているか。両手にペンを持ったとき、パレットを右手のペンに結びつけるために使う。</summary>
+        public bool IsHeldInRightHand =>
+            Utilities.IsValid(penPickup) && penPickup.currentHand == VRC_Pickup.PickupHand.Right;
         public bool IsHeldByAnyone      => Utilities.IsValid(pen) && pen.isHeld;
         public bool IsDrawing           => Utilities.IsValid(trailRendererGO) && trailRendererGO.activeSelf;
         public bool CanEdit             => !IsHeldByAnyone || IsHeldByLocalPlayer;

@@ -23,6 +23,7 @@ namespace Yakigura.QvPalette
         [SerializeField] private QppPointerProbe[] pointerProbes;
         [SerializeField] private QppPaletteUI[] paletteUIs;
         [SerializeField] private QppPenPreview[] penPreviews;
+        [SerializeField] private QppHint hint;
 
         [Header("Settings")]
         [SerializeField] private int defaultWidthIndex = QppCommon.DEFAULT_WIDTH_INDEX;
@@ -253,6 +254,20 @@ namespace Yakigura.QvPalette
                     if (Utilities.IsValid(penPreviews[i]))
                     {
                         penPreviews[i]._UpdatePreview();
+                    }
+                }
+            }
+
+            // 初回ヒント表示中のみ、自分の描画開始を検知して通知する。
+            if (Utilities.IsValid(hint) && hint.IsShowing && bindings != null)
+            {
+                for (int i = 0; i < bindings.Length; i++)
+                {
+                    QppPenBinding b = bindings[i];
+                    if (Utilities.IsValid(b) && QppHintLogic.IsLocalDrawingDismissal(true, b.IsHeldByLocalPlayer, b.IsDrawing))
+                    {
+                        hint._OnLocalPlayerDrawing();
+                        break;
                     }
                 }
             }
@@ -500,6 +515,7 @@ namespace Yakigura.QvPalette
             if (Utilities.IsValid(binding) && binding.IsHeldByLocalPlayer)
             {
                 // 自分が描いた線：最新のローカル選択値を即座に適用（遅延ゼロ）
+                if (Utilities.IsValid(hint) && hint.IsShowing) hint._OnLocalPlayerDrawing();
                 styleId = binding.CurrentStyleId;
                 widthIndex = binding.CurrentWidthIndex;
                 resolved = true;
@@ -672,6 +688,11 @@ namespace Yakigura.QvPalette
             paletteUIs = puis;
             penPreviews = previews;
             defaultWidthIndex = defWidth;
+        }
+
+        public void EditorSetHint(QppHint h)
+        {
+            hint = h;
         }
 #endif
     }

@@ -20,6 +20,7 @@ namespace Yakigura.QvPalette
         [SerializeField] private bool closeOnDrop = false;
         [SerializeField] private QppPenSize penSize;
         [SerializeField] private QppFavorites favorites;
+        [SerializeField] private QppHint hint;
 
         private void Start()
         {
@@ -88,6 +89,11 @@ namespace Yakigura.QvPalette
                 {
                     ledger._OnPickupByLocalPlayer();
                 }
+
+                if (Utilities.IsValid(hint))
+                {
+                    hint._OnPenPickup(penSlot);
+                }
             }
         }
 
@@ -96,6 +102,11 @@ namespace Yakigura.QvPalette
             if (Utilities.IsValid(penState))
             {
                 penState.OnPenDropByLocalPlayer();
+            }
+
+            if (Utilities.IsValid(hint))
+            {
+                hint._OnPenDrop(penSlot);
             }
 
             if (closeOnDrop && Utilities.IsValid(ui) && !ui.IsPinned)
@@ -131,6 +142,11 @@ namespace Yakigura.QvPalette
         {
             penSize = size;
             favorites = fav;
+        }
+
+        public void EditorSetHint(QppHint h)
+        {
+            hint = h;
         }
 #endif
     }

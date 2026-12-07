@@ -45,6 +45,7 @@ namespace Yakigura.QvPalette
 
         public int SlotCount => SLOT_COUNT;
         public bool IsRestored => restored;
+        public bool UsePersistence => usePersistence;
 
         private void Start()
         {

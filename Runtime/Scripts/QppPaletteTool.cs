@@ -20,6 +20,8 @@ namespace Yakigura.QvPalette
         [SerializeField] private Transform panelRoot;
         [SerializeField] private QppPaletteUI ui;
         [SerializeField] private QppPointerProbe probe;
+        [SerializeField] private QppHint hint;
+        [SerializeField] private QppToolLabel toolLabel;
 
         [Header("Placement Settings")]
         [Tooltip("ツールからパレットパネルの中心までのオフセット（ツールの上方向）。ツール本体とパネルが近すぎないよう十分な距離を確保する。")]
@@ -70,14 +72,18 @@ namespace Yakigura.QvPalette
 
         public bool IsPanelOpen => isPanelOpen;
         public bool IsHeld => isHeld;
+        public QppPointerProbe PointerProbe => probe;
 
-        /// <summary>ツールにカーソルを合わせたときの文字と、開閉の操作の説明を、いまの言語で書く。</summary>
+        /// <summary>ツールにカーソルを合わせたときの文字、開閉の操作の説明、およびツール上の札を、いまの言語で書く。</summary>
         public void RefreshLanguage()
         {
+            int lang = Utilities.IsValid(ui) ? ui.CurrentLanguage() : QppText.Resolve(QppText.LANG_AUTO);
+            if (Utilities.IsValid(toolLabel)) toolLabel._RefreshLanguage(lang);
             if (!Utilities.IsValid(pickup)) pickup = GetComponent<VRCPickup>();
             if (!Utilities.IsValid(pickup)) return;
-            int lang = Utilities.IsValid(ui) ? ui.CurrentLanguage() : QppText.Resolve(QppText.LANG_AUTO);
-            pickup.InteractionText = QppText.ToolGrab(lang);
+            var localPlayer = Networking.LocalPlayer;
+            bool isVR = Utilities.IsValid(localPlayer) && localPlayer.IsUserInVR();
+            pickup.InteractionText = QppText.ToolGrab(lang, isVR);
             pickup.UseText = QppText.ToolToggle(lang);
         }
 
@@ -111,6 +117,7 @@ namespace Yakigura.QvPalette
         public override void OnPickup()
         {
             isHeld = true;
+            if (Utilities.IsValid(hint)) hint._OnToolPickup();
             pickupTime = Time.time;
             hasIndexTriggerSample = false;
             if (Utilities.IsValid(rb)) rb.isKinematic = false;
@@ -303,6 +310,7 @@ namespace Yakigura.QvPalette
             if (Utilities.IsValid(probe)) probe.ResetPrevValid();
             if (Utilities.IsValid(ui))
             {
+                ui._NotifyToolDeployed(this);
                 ui._RefreshUI();
                 ui._BeginShowTransition();
             }
@@ -316,6 +324,12 @@ namespace Yakigura.QvPalette
             if (!Utilities.IsValid(localPlayer) || !localPlayer.IsUserInVR()) return;
             if (pickup.currentHand == VRC_Pickup.PickupHand.None) return;
             localPlayer.PlayHapticEventInHand(pickup.currentHand, 0.08f, 0.5f, 200f);
+        }
+
+        /// <summary>別のツールがパネルを開いたので、このツールは「閉じた」状態に戻す（パネル自体は、そのまま）。</summary>
+        public void _MarkPanelClosedElsewhere()
+        {
+            isPanelOpen = false;
         }
 
         public void _ClosePanel()
@@ -459,7 +473,7 @@ namespace Yakigura.QvPalette
         {
             // 持っている最中でも戻せるよう、先に手放す。
             if (isHeld && Utilities.IsValid(pickup)) pickup.Drop();
-            _ClosePanel();
+            if (!Utilities.IsValid(ui) || ui.PaletteTool == this) _ClosePanel();
             hasPanelOffset = false;
 
             transform.position = spawnPosition;
@@ -506,6 +520,16 @@ namespace Yakigura.QvPalette
         public void EditorSetPanelAnchor(Transform anchor)
         {
             panelAnchor = anchor;
+        }
+
+        public void EditorSetHint(QppHint h)
+        {
+            hint = h;
+        }
+
+        public void EditorSetToolLabel(QppToolLabel label)
+        {
+            toolLabel = label;
         }
 
         /// <summary>見る人の向きで決める従来の配置を、指定した見る位置で計算する（固定配置の初期値用）。</summary>

@@ -1053,26 +1053,69 @@ namespace Yakigura.QvPalette.Editor
             {
                 // ペンスタンド横（右に約 22cm、高さ約 2cm）
                 toolSpawnPos = pens[0].transform.position + Vector3.right * 0.22f + Vector3.up * 0.02f;
-                toolSpawnRot = pens[0].transform.rotation;
             }
+            // 新しく置くツールは、見る人（スポーン地点）の方へ板の表（絵の具の面）を向ける。
+            // ペンの向きに合わせると、ペンの向き次第でツールの前後が見る人と逆になり、台座の文字ともずれる。
+            toolSpawnRot = ToolRotationFacing(FindViewerPosition(toolSpawnPos) - toolSpawnPos);
 
             var mainUi = paletteUIs[QppMenuToggle.SIDE_RIGHT];
             var mainProbe = pointerProbes[QppMenuToggle.SIDE_RIGHT];
             Transform mainRootTr = panelsContainer.Find($"{PanelNameRight}/Root");
             if (mainRootTr == null) mainRootTr = panelsContainer.Find(PanelNameRight);
 
+            var allToolsArray = new QppPaletteTool[0];
             if (mainUi != null && mainRootTr != null)
             {
                 var paletteTool = CreatePaletteTool(toolsContainer, mainRootTr, mainUi, mainProbe, toolSpawnPos, toolSpawnRot);
                 mainUi.EditorSetPaletteTool(paletteTool);
-                CreateToolStand(toolsContainer, paletteTool);
-                var toolStandComponent = toolsContainer.GetComponentInChildren<QppToolStand>(true);
-                if (toolStandComponent != null)
+                var primaryStand = FindStandOf(paletteTool);
+                Transform defaultStand = toolsContainer.Find("ToolStand");
+                var defaultStandComponent = defaultStand != null ? defaultStand.GetComponent<QppToolStand>() : null;
+                if (primaryStand == null && defaultStandComponent != null && defaultStandComponent.EditorTool != null && defaultStandComponent.EditorTool != paletteTool)
+                    defaultStand = null;
+                CreateToolStand(toolsContainer, paletteTool, primaryStand != null ? primaryStand.transform : defaultStand,
+                    defaultStand == null ? UniqueChildName(toolsContainer, "ToolStand") : "ToolStand");
+
+                // ワールドに複製したツールも、すべて同じパネルにつなぐ（パネルは 1 つで、最後に開いたツールの場所に出る）。
+                // ツールを増やすときは、ツールを複製して Setup を実行する。
+                var allTools = new List<QppPaletteTool> { paletteTool };
+                foreach (var extra in FindExtraTools(paletteTool))
                 {
-                    toolStandComponent.EditorSetUi(mainUi);
-                    mainUi.EditorSetToolStand(toolStandComponent);
-                    EditorUtility.SetDirty(toolStandComponent);
+                    var extraTool = CreatePaletteTool(extra.transform.parent, mainRootTr, mainUi, mainProbe,
+                        extra.transform.position, extra.transform.rotation, extra.transform);
+                    allTools.Add(extraTool);
+                    var existingStand = FindStandOf(extraTool);
+                    Transform standParent = extra.transform.parent;
+                    CreateToolStand(standParent, extraTool, existingStand != null ? existingStand.transform : null,
+                        existingStand == null ? UniqueStandName(extraTool, standParent) : "ToolStand");
                 }
+                var allStands = new List<QppToolStand>();
+                foreach (var tool in allTools)
+                {
+                    var stand = FindStandOf(tool);
+                    if (stand == null) continue;
+                    stand.EditorSetUi(mainUi);
+                    EditorUtility.SetDirty(stand);
+                    allStands.Add(stand);
+                }
+                allToolsArray = allTools.ToArray();
+                mainUi.EditorSetTools(allToolsArray, allStands.ToArray());
+                EditorUtility.SetDirty(mainUi);
+            }
+
+            // 3.5.6 初回ガイド（QppHint）を作成・配線（ローカル専用・非同期）
+            var hint = CreateOrUpdateHint(qppRoot.transform, allToolsArray, bindings, mainUi, favorites);
+            for (int i = 0; i < allToolsArray.Length; i++)
+            {
+                if (allToolsArray[i] == null) continue;
+                allToolsArray[i].EditorSetHint(hint);
+                EditorUtility.SetDirty(allToolsArray[i]);
+            }
+            for (int side = 0; side < paletteUIs.Length; side++)
+            {
+                if (paletteUIs[side] == null) continue;
+                paletteUIs[side].EditorSetHint(hint);
+                EditorUtility.SetDirty(paletteUIs[side]);
             }
 
             // 3.6 ペン側からパネル群への参照を配線する
@@ -1089,6 +1132,8 @@ namespace Yakigura.QvPalette.Editor
                         observer,
                         penManagers[slot], pens[slot], slot, false);
                     pickupListeners[slot].EditorSetPenSize(penSizes[slot], favorites);
+                    pickupListeners[slot].EditorSetHint(hint);
+                    EditorUtility.SetDirty(pickupListeners[slot]);
                 }
             }
 
@@ -1108,6 +1153,7 @@ namespace Yakigura.QvPalette.Editor
                 paletteUIs,
                 penPreviews,
                 QppCommon.DEFAULT_WIDTH_INDEX);
+            observer.EditorSetHint(hint);
 
             // 絵を保存・復元する仕組み（別のツール）から呼ぶ窓口。利用側は UdonBehaviour 参照 1 本で
             // つなぐので、ここで必ず 1 つ置いて、台帳と観測役への参照を入れておく。
@@ -1397,6 +1443,9 @@ namespace Yakigura.QvPalette.Editor
                 // 変換するとインクのシェーダーがさらに変換するため、見本だけ色が暗く濃くなる。
                 KeepGammaVertexColors(lr);
                 lr.sharedMaterial = lineMat;
+                // 点の位置は実行時に入れる。初期値（長さ 1m・太さ 1 の線）のままだと、初めて開いたとき、設定が届くまでの間だけ
+                // 大きな線が放射状に見えてしまうため、先に 0 点にしておく。
+                lr.positionCount = 0;
 
                 // Label Text
                 Transform txtTr = GetOrCreateChild(btnTr, "Label");
@@ -1462,6 +1511,9 @@ namespace Yakigura.QvPalette.Editor
                 // 変換するとインクのシェーダーがさらに変換するため、見本だけ色が暗く濃くなる。
                 KeepGammaVertexColors(favLr);
                 favLr.sharedMaterial = lineMat;
+                // 点の位置は実行時に入れる。初期値（長さ 1m・太さ 1 の線）のままだと、初めて開いたとき、設定が届くまでの間だけ
+                // 大きな線が放射状に見えてしまうため、先に 0 点にしておく。
+                favLr.positionCount = 0;
 
                 // 長押し中に満ちる表示（保存されることを事前に伝える）
                 Transform fillTr = favTr.Find("Fill");
@@ -1578,6 +1630,9 @@ namespace Yakigura.QvPalette.Editor
             // 変換するとインクのシェーダーがさらに変換するため、見本だけ色が暗く濃くなる。
             KeepGammaVertexColors(wlr);
             wlr.sharedMaterial = lineMat;
+            // 点の位置は実行時に入れる。初期値（長さ 1m・太さ 1 の線）のままだと、初めて開いたとき、設定が届くまでの間だけ
+            // 大きな線が放射状に見えてしまうため、先に 0 点にしておく。
+            wlr.positionCount = 0;
 
             var ws = GetOrAddComponent<QppWidthSlider>(sliderTr.gameObject);
             ws.EditorSetReferences(wlr, knobTr, sCol, ui, new Vector2(-0.087f, 0.087f), new Vector2(LeftColumnX, SliderCenterY), new Vector2(0.24f, 0.04f));
@@ -1614,6 +1669,8 @@ namespace Yakigura.QvPalette.Editor
                 sampleLr.useWorldSpace = false;
                 KeepGammaVertexColors(sampleLr);
                 sampleLr.sharedMaterial = lineMat;
+                // 太さは実行時に入れる。初期値（太さ 1）のままだと、初めて開いたとき、設定が届くまでの間だけ太い縦の帯が見えてしまう。
+                sampleLr.widthMultiplier = 0f;
                 sampleLr.positionCount = 2;
                 sampleLr.SetPositions(new[] { new Vector3(-0.01f, 0f, 0f), new Vector3(0.01f, 0f, 0f) });
                 sampleLr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -1974,6 +2031,47 @@ namespace Yakigura.QvPalette.Editor
                 tagPlateMat, touchColliders, dimTexts, controlButtonsList);
             ui.EditorSetLanguageButton(languageButton);
 
+            // 使い方ボタン「？」（言語ボタンの直下左寄り、バージョン表示の左空き領域）。
+            QppControlButton helpButton = CreatePageButton(
+                displayRoot, "Btn_Help", ui, "_ToggleHelp",
+                new Vector2(0.275f, -0.242f), new Vector2(0.044f, 0.032f), "?",
+                tagPlateMat, touchColliders, dimTexts, controlButtonsList);
+            GameObject helpCardRoot;
+            TextMeshPro helpCardTmp;
+            CreateHelpCard(displayRoot, out helpCardRoot, out helpCardTmp);
+
+            // 使い方カードの上のタブ（基本・色・太さ・大きさ・お気に入り・タグ）。カードが開いている間だけ出る。
+            const float helpCardW = 0.28f;
+            const float helpCardH = 0.27f;
+            const float tabW = 0.043f;
+            const float tabH = 0.026f;
+            const float tabGap = 0.002f;
+            string[] tabEvents = { "_HelpTab0", "_HelpTab1", "_HelpTab2", "_HelpTab3", "_HelpTab4", "_HelpTab5" };
+            var helpTabs = new QppControlButton[QppText.HELP_TAB_COUNT];
+            float tabsStartX = RightColumnX - (QppText.HELP_TAB_COUNT * tabW + (QppText.HELP_TAB_COUNT - 1) * tabGap) * 0.5f + tabW * 0.5f;
+            for (int t = 0; t < QppText.HELP_TAB_COUNT; t++)
+            {
+                helpTabs[t] = CreatePageButton(
+                    displayRoot, "Btn_HelpTab" + t, ui, tabEvents[t],
+                    new Vector2(tabsStartX + t * (tabW + tabGap), GridCenterY + helpCardH * 0.5f - 0.004f - tabH * 0.5f),
+                    new Vector2(tabW, tabH), QppText.HelpTabLabel(BakedLanguage, t),
+                    tagPlateMat, touchColliders, dimTexts, controlButtonsList);
+                Transform tabTr = helpTabs[t].transform;
+                tabTr.localPosition = new Vector3(tabTr.localPosition.x, tabTr.localPosition.y, -0.012f);
+                // 文字が収まらない言語でも、枠の中で縮むようにする。
+                var tabLabel = tabTr.Find("Label").GetComponent<TextMeshPro>();
+                tabLabel.enableAutoSizing = true;
+                tabLabel.fontSizeMin = 5f;
+                tabLabel.fontSizeMax = 16f;
+                tabLabel.enableWordWrapping = false;
+                tabLabel.rectTransform.sizeDelta = new Vector2(tabW * 0.92f / 0.0048f, tabH * 0.9f / 0.0048f);
+                tabLabel.rectTransform.anchoredPosition3D = Vector3.zero;
+                foreach (var tabRenderer in tabTr.GetComponentsInChildren<Renderer>(true))
+                    SetSortingOrder(tabRenderer, tabRenderer.GetComponent<TextMeshPro>() != null ? 53 : 52);
+                tabTr.gameObject.SetActive(false);
+            }
+            ui.EditorSetHelp(helpButton, helpCardRoot, helpCardTmp, helpTabs);
+
             // Remove the obsolete angle button when rebinding an existing panel.
             Transform obsoleteTiltButton = displayRoot.Find("Btn_Tilt");
             if (obsoleteTiltButton != null)
@@ -2040,7 +2138,8 @@ namespace Yakigura.QvPalette.Editor
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.35f, 0.9f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.008f, 0.02f);
             main.gravityModifier = -0.15f;
-            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            // World だと、置き位置を動かした直後の最初の発生が、前の位置からの線上に並んでしまう。Local なら出ない。
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
             main.maxParticles = 64;
 
             // ツールの絵の具玉と同じ 6 色からランダムに選ぶ。
@@ -2089,11 +2188,13 @@ namespace Yakigura.QvPalette.Editor
             QppPaletteUI ui,
             QppPointerProbe probe,
             Vector3 defaultSpawnPos,
-            Quaternion defaultSpawnRot)
+            Quaternion defaultSpawnRot,
+            Transform existingTool = null)
         {
             // 既にあるツールは、シーン上で置き直された位置・角度をそのまま使う。
-            bool toolExisted = parent.Find("PaletteTool") != null;
-            Transform toolTr = GetOrCreateChild(parent, "PaletteTool");
+            // existingTool は、複製したツール（名前が PaletteTool とは限らない）。
+            bool toolExisted = existingTool != null || parent.Find("PaletteTool") != null;
+            Transform toolTr = existingTool != null ? existingTool : GetOrCreateChild(parent, "PaletteTool");
             if (!toolExisted)
             {
                 toolTr.position = defaultSpawnPos;
@@ -2120,7 +2221,7 @@ namespace Yakigura.QvPalette.Editor
             pickup.AutoHold = VRCPickup.AutoHoldMode.No;
             pickup.allowManipulationWhenEquipped = true;
             pickup.UseText = QppText.ToolToggle(BakedLanguage);
-            pickup.InteractionText = QppText.ToolGrab(BakedLanguage);
+            pickup.InteractionText = QppText.ToolGrab(BakedLanguage, false);
             // 掴める距離を縮め、パネル操作中にペンのレイがツールに向かうのを減らす（既定 2）。
             pickup.proximity = 0.5f;
 
@@ -2224,7 +2325,532 @@ namespace Yakigura.QvPalette.Editor
 
             pTool.EditorSetReferences(panelRootTr, ui, probe, toolTr.position, toolTr.rotation);
             pTool.EditorSetPanelAnchor(EnsurePanelAnchor(pTool, toolTr));
+            var toolLabel = CreateOrUpdateToolLabel(toolTr, pTool, ui);
+            pTool.EditorSetToolLabel(toolLabel);
             return pTool;
+        }
+
+        /// <summary>
+        /// 各パレットツールの上に常時表示する名前の札（QppToolLabel）を作成・配線する。
+        /// ツールのつかむ判定を遮らないよう、コライダーは一切付けない。
+        /// </summary>
+        private static QppToolLabel CreateOrUpdateToolLabel(
+            Transform toolTr,
+            QppPaletteTool pTool,
+            QppPaletteUI ui)
+        {
+            const float worldHeightOffset = 0.12f;
+            const float maxVisibleDistance = 15f;
+            const float titleWorldHeight = 0.07f;
+            const float subWorldHeight = 0.03f;
+            const float textScale = 0.01f;
+
+            Transform labelRootTr = GetOrCreateChild(toolTr, "ToolLabel");
+            var rootCol = labelRootTr.GetComponent<Collider>();
+            if (rootCol != null) Object.DestroyImmediate(rootCol);
+
+            labelRootTr.position = toolTr.position + Vector3.up * worldHeightOffset;
+            Vector3 viewerPos = FindViewerPosition(toolTr.position);
+            Vector3 away = labelRootTr.position - viewerPos;
+            if (away.sqrMagnitude > 1e-4f && Mathf.Abs(Vector3.Dot(away.normalized, Vector3.up)) < 0.99f)
+                labelRootTr.rotation = Quaternion.LookRotation(away.normalized, Vector3.up);
+            else
+                labelRootTr.localRotation = Quaternion.identity;
+            labelRootTr.localScale = DivideScale(Vector3.one, toolTr.lossyScale);
+
+            var toolLabel = GetOrAddComponent<QppToolLabel>(labelRootTr.gameObject);
+
+            Transform contentTr = GetOrCreateChild(labelRootTr, "Content");
+            contentTr.localPosition = Vector3.zero;
+            contentTr.localRotation = Quaternion.identity;
+            contentTr.localScale = Vector3.one;
+            contentTr.gameObject.SetActive(true);
+
+            Transform bgTr = contentTr.Find("Background");
+            if (bgTr == null)
+            {
+                GameObject bgGO = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                bgGO.name = "Background";
+                bgGO.transform.SetParent(contentTr, false);
+                var bgCol = bgGO.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+                bgTr = bgGO.transform;
+            }
+            else
+            {
+                var bgCol = bgTr.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+            }
+            bgTr.localPosition = new Vector3(0f, 0f, 0.003f);
+            bgTr.localRotation = Quaternion.identity;
+            var bgRend = bgTr.GetComponent<MeshRenderer>();
+            if (bgRend != null)
+            {
+                bgRend.sharedMaterial = GetOrCreateSpriteMaterial("Qpp_ToolLabelBackground", new Color(0.08f, 0.09f, 0.12f, 0.75f));
+                bgRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                bgRend.receiveShadows = false;
+            }
+
+            Transform titleTr = GetOrCreateChild(contentTr, "Title");
+            var titleTmp = titleTr.GetComponent<TextMeshPro>();
+            if (titleTmp == null) titleTmp = titleTr.gameObject.AddComponent<TextMeshPro>();
+            if (titleTmp.font == null && TMP_Settings.defaultFontAsset != null) titleTmp.font = TMP_Settings.defaultFontAsset;
+            titleTmp.transform.localPosition = new Vector3(0f, 0.028f, 0f);
+            titleTmp.transform.localRotation = Quaternion.identity;
+            titleTmp.transform.localScale = Vector3.one * textScale;
+            titleTmp.fontSize = titleWorldHeight / (0.1f * textScale);
+            titleTmp.fontStyle = FontStyles.Bold;
+            titleTmp.enableWordWrapping = false;
+            titleTmp.alignment = TextAlignmentOptions.Center;
+            titleTmp.color = Color.white;
+            titleTmp.text = "QvPalette";
+
+            Transform subTr = GetOrCreateChild(contentTr, "Subtitle");
+            var subTmp = subTr.GetComponent<TextMeshPro>();
+            if (subTmp == null) subTmp = subTr.gameObject.AddComponent<TextMeshPro>();
+            if (subTmp.font == null && TMP_Settings.defaultFontAsset != null) subTmp.font = TMP_Settings.defaultFontAsset;
+            subTmp.transform.localPosition = new Vector3(0f, -0.034f, 0f);
+            subTmp.transform.localRotation = Quaternion.identity;
+            subTmp.transform.localScale = Vector3.one * textScale;
+            subTmp.fontSize = subWorldHeight / (0.1f * textScale);
+            subTmp.enableWordWrapping = false;
+            subTmp.alignment = TextAlignmentOptions.Center;
+            subTmp.color = new Color(0.88f, 0.93f, 1.0f, 1.0f);
+
+            float maxWidth = 0f;
+            Vector2 titlePref = titleTmp.GetPreferredValues("QvPalette");
+            if (!float.IsNaN(titlePref.x) && !float.IsInfinity(titlePref.x))
+                maxWidth = Mathf.Max(maxWidth, titlePref.x * textScale);
+            int[] langs = { QppText.LANG_JA, QppText.LANG_EN, QppText.LANG_KO };
+            for (int i = 0; i < langs.Length; i++)
+            {
+                Vector2 subPref = subTmp.GetPreferredValues(QppText.ToolLabelSub(langs[i]));
+                if (!float.IsNaN(subPref.x) && !float.IsInfinity(subPref.x))
+                    maxWidth = Mathf.Max(maxWidth, subPref.x * textScale);
+            }
+            float bgWidth = Mathf.Max(0.36f, maxWidth + 0.06f);
+            float bgHeight = Mathf.Max(0.14f, (titleWorldHeight + subWorldHeight) * 1.25f + 0.03f);
+            bgTr.localScale = new Vector3(bgWidth, bgHeight, 1f);
+            if (bgRend != null)
+            {
+                bgRend.sharedMaterial = CreateRoundedPlateMaterial(
+                    "Qpp_ToolLabelBackground", bgWidth, bgHeight, bgHeight * 0.28f, bgHeight * 0.045f,
+                    new Color(0.08f, 0.09f, 0.12f, 0.90f), MintGreen);
+            }
+            titleTmp.rectTransform.sizeDelta = new Vector2(bgWidth / textScale, (titleWorldHeight * 1.2f) / textScale);
+            subTmp.rectTransform.sizeDelta = new Vector2(bgWidth / textScale, (subWorldHeight * 1.4f) / textScale);
+
+            SetSortingOrder(bgRend, 100);
+            SetSortingOrder(titleTmp.GetComponent<MeshRenderer>(), 101);
+            SetSortingOrder(subTmp.GetComponent<MeshRenderer>(), 101);
+            subTmp.text = QppText.ToolLabelSub(BakedLanguage);
+
+            toolLabel.EditorSetReferences(pTool, ui, contentTr, titleTmp, subTmp);
+            toolLabel.EditorSetLayout(worldHeightOffset, maxVisibleDistance, titleWorldHeight, subWorldHeight);
+            EditorUtility.SetDirty(toolLabel);
+            return toolLabel;
+        }
+
+        /// <summary>
+        /// パネルの「？」ボタンで表示する使い方カード（色見本グリッドの前面に重ねて表示）。
+        /// 当たり判定は持たせず、ポインター判定を邪魔しない。
+        /// </summary>
+        private static void CreateHelpCard(Transform displayRoot, out GameObject cardRoot, out TextMeshPro cardTmp)
+        {
+            const float cardWidth = 0.28f;
+            const float cardHeight = 0.27f;
+            const float labelScale = 0.0045f;
+            const float baseFontSize = 20f;
+
+            Transform cardTr = GetOrCreateChild(displayRoot, "HelpCard");
+            cardTr.localPosition = new Vector3(RightColumnX, GridCenterY, -0.008f);
+            cardTr.localRotation = Quaternion.identity;
+            cardTr.localScale = Vector3.one;
+            cardTr.gameObject.SetActive(true);
+
+            Transform bgTr = cardTr.Find("Background");
+            if (bgTr == null)
+            {
+                GameObject bgGO = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                bgGO.name = "Background";
+                bgGO.transform.SetParent(cardTr, false);
+                var bgCol = bgGO.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+                bgTr = bgGO.transform;
+            }
+            else
+            {
+                var bgCol = bgTr.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+            }
+            bgTr.localPosition = new Vector3(0f, 0f, 0.001f);
+            bgTr.localRotation = Quaternion.identity;
+            bgTr.localScale = new Vector3(cardWidth, cardHeight, 1f);
+            var bgRend = bgTr.GetComponent<MeshRenderer>();
+            if (bgRend != null)
+            {
+                bgRend.sharedMaterial = GetOrCreateSpriteMaterial("Qpp_HelpCardBackground", new Color(0.08f, 0.10f, 0.14f, 1.0f));
+                bgRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                bgRend.receiveShadows = false;
+            }
+
+            Transform labelTr = GetOrCreateChild(cardTr, "Label");
+            var labelTmp = labelTr.GetComponent<TextMeshPro>();
+            if (labelTmp == null) labelTmp = labelTr.gameObject.AddComponent<TextMeshPro>();
+            if (labelTmp.font == null && TMP_Settings.defaultFontAsset != null) labelTmp.font = TMP_Settings.defaultFontAsset;
+            labelTmp.transform.localPosition = Vector3.zero;
+            labelTmp.transform.localRotation = Quaternion.identity;
+            labelTmp.transform.localScale = Vector3.one * labelScale;
+            labelTmp.fontSize = baseFontSize;
+            // 文字の大きさは、実際のフォントで、枠に収まるように TextMeshPro の自動調整に任せる（編集中の計測は、日本語のフォントがないため当てにならない）。
+            labelTmp.enableWordWrapping = true;
+            labelTmp.enableAutoSizing = true;
+            labelTmp.fontSizeMin = 6f;
+            labelTmp.fontSizeMax = 30f;      // 文が短いときは大きく、長いときは枠に収まるまで小さくなる
+            labelTmp.lineSpacing = 12f;
+            labelTmp.overflowMode = TextOverflowModes.Truncate;
+            labelTmp.alignment = TextAlignmentOptions.TopLeft;
+            labelTmp.color = new Color(0.95f, 0.96f, 1.0f, 1.0f);
+            float bodyW = cardWidth - 0.024f;
+            float bodyH = cardHeight - 0.062f;        // 上のタブの分を除く
+            labelTmp.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            labelTmp.rectTransform.sizeDelta = new Vector2(bodyW / labelScale, bodyH / labelScale);
+            labelTmp.rectTransform.anchoredPosition3D = new Vector3(0f, -0.019f, 0f);
+            labelTmp.text = QppText.HelpTabBody(BakedLanguage, 0, false);
+            // 下にある色の名前などの文字より、必ず後に描く（透けて見えないようにする）。
+            SetSortingOrder(bgRend, 50);
+            SetSortingOrder(labelTmp.GetComponent<MeshRenderer>(), 51);
+
+            cardTr.gameObject.SetActive(false);
+            cardRoot = cardTr.gameObject;
+            cardTmp = labelTmp;
+        }
+
+        /// <summary>
+        /// 初回ガイド（QppHint）とパレットアイコン付き案内バブルを作成・配線する。
+        /// 当たり判定は一切持たせず、ペンやパレットの操作をさえぎらない。
+        /// </summary>
+        private static QppHint CreateOrUpdateHint(
+            Transform qppRoot,
+            QppPaletteTool[] allTools,
+            QppPenBinding[] bindings,
+            QppPaletteUI mainUi,
+            QppFavorites favorites)
+        {
+            const float desktopBubbleScale = 4.5f;
+            const float vrBubbleScale = 6.0f;
+            Vector3 desktopOffset = new Vector3(0f, -0.20f, 0.70f);   // 視界の中央下（VRChat の通知と同じあたり）
+            const float vrFrontDistance = 1.2f;
+            const float vrVerticalOffset = -0.20f;
+
+            Transform hintTr = GetOrCreateChild(qppRoot, "Hint");
+            var hint = GetOrAddComponent<QppHint>(hintTr.gameObject);
+
+            Transform bubbleTr = GetOrCreateChild(hintTr, "Bubble");
+            bubbleTr.localPosition = Vector3.zero;
+            bubbleTr.localRotation = Quaternion.identity;
+            bubbleTr.localScale = Vector3.one * desktopBubbleScale;
+            // GetPreferredValues の計測時に未初期化の TextMeshPro がフォントを持てるよう一時的に有効化する。
+            bubbleTr.gameObject.SetActive(true);
+
+            Transform bgTr = bubbleTr.Find("Background");
+            if (bgTr == null)
+            {
+                GameObject bgGO = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                bgGO.name = "Background";
+                bgGO.transform.SetParent(bubbleTr, false);
+                var bgCol = bgGO.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+                bgTr = bgGO.transform;
+            }
+            else
+            {
+                var bgCol = bgTr.GetComponent<Collider>();
+                if (bgCol != null) Object.DestroyImmediate(bgCol);
+            }
+            // -Z が見る人側なので、背景板は文字・アイコン（z=0）の 2mm 奥（+Z）に置く。
+            bgTr.localPosition = new Vector3(0f, 0f, 0.002f);
+            bgTr.localRotation = Quaternion.identity;
+            var bgRend = bgTr.GetComponent<MeshRenderer>();
+            Material hintBgMat = GetOrCreateMaterial("Qpp_HintBackground", new Color(0.08f, 0.09f, 0.12f, 0.93f), true);
+            if (bgRend != null)
+            {
+                bgRend.sharedMaterial = hintBgMat;
+                bgRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                bgRend.receiveShadows = false;
+            }
+
+            Transform iconTr = bubbleTr.Find("Icon");
+            if (iconTr == null)
+            {
+                GameObject iconGO = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                iconGO.name = "Icon";
+                iconGO.transform.SetParent(bubbleTr, false);
+                var iconCol = iconGO.GetComponent<Collider>();
+                if (iconCol != null) Object.DestroyImmediate(iconCol);
+                iconTr = iconGO.transform;
+            }
+            else
+            {
+                var iconCol = iconTr.GetComponent<Collider>();
+                if (iconCol != null) Object.DestroyImmediate(iconCol);
+            }
+            var iconRend = iconTr.GetComponent<MeshRenderer>();
+            string iconTexPath = $"{QppPackagePaths.Root}/Textures/Qpp_PaletteIcon.png";
+            Texture2D iconTex = AssetDatabase.LoadAssetAtPath<Texture2D>(iconTexPath);
+            if (iconTex == null)
+            {
+                Debug.LogWarning($"[QPP] Hint palette icon texture not found at {iconTexPath}");
+            }
+            Material hintIconMat = GetOrCreateHintIconMaterial(iconTex);
+            if (iconRend != null)
+            {
+                iconRend.sharedMaterial = hintIconMat;
+                iconRend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                iconRend.receiveShadows = false;
+            }
+
+            const float labelScale = 0.0045f;
+            Transform labelTr = GetOrCreateChild(bubbleTr, "Label");
+            var labelTmp = labelTr.GetComponent<TextMeshPro>();
+            if (labelTmp == null) labelTmp = labelTr.gameObject.AddComponent<TextMeshPro>();
+            if (labelTmp.font == null && TMP_Settings.defaultFontAsset != null)
+            {
+                labelTmp.font = TMP_Settings.defaultFontAsset;
+            }
+            Transform labelTransform = labelTmp.transform;
+            labelTransform.localRotation = Quaternion.identity;
+            labelTransform.localScale = Vector3.one * labelScale;
+            labelTmp.fontSize = 14f;
+            labelTmp.enableWordWrapping = false;
+            labelTmp.alignment = TextAlignmentOptions.Left;
+            labelTmp.color = new Color(0.95f, 0.96f, 1.0f, 1.0f);
+
+            // 全言語（日・英・韓）× VR/デスクトップ（6 通り）の文を実際に組んで、描かれる範囲（textBounds）の
+            // 最大の幅と高さを測る。その値だけから、板・アイコン・文字の位置を決める。
+            labelTmp.fontStyle = FontStyles.Bold;
+            labelTmp.alignment = TextAlignmentOptions.Center;
+            labelTmp.rectTransform.pivot = new Vector2(0.5f, 0.5f);
+            labelTmp.rectTransform.sizeDelta = new Vector2(2000f, 2000f);
+            Vector2 measured = MeasureHintTextBounds(labelTmp);   // TextMeshPro の文字の座標（labelScale を掛けるとバブル内の長さ）
+            int lineCount = 3;
+            if (measured.x <= 0f || measured.y <= 0f)
+            {
+                float estimatedEm = labelTmp.fontSize * 0.16f;
+                measured = new Vector2(MeasureHintMaxLineEm() * estimatedEm, lineCount * estimatedEm * 1.4f);
+                Debug.LogWarning("[QPP] Hint text bounds could not be measured. Using an estimate.");
+            }
+            float textWidth = measured.x * labelScale;
+            float textHeight = measured.y * labelScale;
+            float lineHeight = textHeight / lineCount;   // 行の高さ（以降の余白の単位）
+            Debug.Log($"[QPP] Hint text measured: width {textWidth:F4}, height {textHeight:F4}, line {lineHeight:F4}");
+            labelTmp.rectTransform.sizeDelta = new Vector2(2000f, 2000f);   // 文字は位置を中心に置くので、枠は十分に広く取る
+
+            // 上にアイコン、下に文字の縦並び。横に並べないので、重なることがない。
+            const float iconAspect = 256f / 192f;
+            float iconHeight = lineHeight * 2.4f;
+            float iconWidth = iconHeight * iconAspect;
+            float padX = lineHeight * 1.5f;
+            float padY = lineHeight * 0.8f;
+            float gapY = lineHeight * 0.5f;
+            float fontWorld = lineHeight / 1.4f;
+
+            float bgWidth = Mathf.Max(textWidth, iconWidth) + padX * 2f;
+            float bgHeight = iconHeight + gapY + textHeight + padY * 2f;
+            float top = bgHeight * 0.5f - padY;
+
+            iconTr.localPosition = new Vector3(0f, top - iconHeight * 0.5f, 0f);
+            iconTr.localRotation = Quaternion.identity;
+            iconTr.localScale = new Vector3(iconWidth, iconHeight, 1f);
+            Vector3 labelPos = new Vector3(0f, top - iconHeight - gapY - textHeight * 0.5f, 0f);
+            labelTransform.localPosition = labelPos;
+            bgTr.localScale = new Vector3(bgWidth, bgHeight, 1f);
+            if (bgRend != null)
+            {
+                bgRend.sharedMaterial = CreateRoundedPlateMaterial(
+                    "Qpp_HintBackground", bgWidth, bgHeight, fontWorld * 1.3f, fontWorld * 0.16f,
+                    new Color(0.08f, 0.09f, 0.12f, 0.93f), MintGreen);
+            }
+
+            // 半透明の物の描画順は距離で決まり、パレットの板などに文字が覆われて暗く見えることがあるため、
+            // ガイドは並べ替えの番号（sortingOrder）で、ほかの半透明物より必ず後に描く。
+            SetSortingOrder(bgRend, 100);
+            SetSortingOrder(iconRend, 101);
+            SetSortingOrder(labelTmp.GetComponent<MeshRenderer>(), 102);
+            labelTmp.text = QppText.HintMessage(BakedLanguage, true);
+            // RectTransform は、あとから別の設定をすると localPosition が anchoredPosition から計算し直されて 0 に戻ることがあるため、
+            // 位置は最後に anchoredPosition3D で確定させる。
+            labelTmp.rectTransform.anchoredPosition3D = labelPos;
+
+            bubbleTr.gameObject.SetActive(false);
+
+            hint.EditorSetReferences(allTools, bindings, mainUi, favorites, bubbleTr, bgRend, iconRend, labelTmp);
+            hint.EditorSetBackgroundColor(Color.white);
+            hint.EditorSetAppearance(
+                QppHintLogic.DEFAULT_DISPLAY_SECONDS,
+                desktopOffset,
+                vrFrontDistance,
+                vrVerticalOffset,
+                desktopBubbleScale,
+                vrBubbleScale);
+            EditorUtility.SetDirty(hint);
+            return hint;
+        }
+
+        private static Material GetOrCreateHintIconMaterial(Texture2D iconTex)
+        {
+            string matFolder = QppPackagePaths.WritableMaterialsDir;
+            string path = $"{matFolder}/Qpp_HintIcon.mat";
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (mat == null && QppPackagePaths.IsImmutable)
+                mat = AssetDatabase.LoadAssetAtPath<Material>($"{QppPackagePaths.MaterialsDir}/Qpp_HintIcon.mat");
+
+            // Sprites/Default は半透明・非ライティングかつ MaterialPropertyBlock の _Color でアルファフェードできる
+            // （Unity 標準の Unlit/Transparent は _Color を持たずフェードが効かないため）。
+            Shader shader = Shader.Find("Sprites/Default");
+            if (shader == null) shader = Shader.Find("Unlit/Transparent");
+
+            if (mat == null)
+            {
+                mat = new Material(shader) { color = Color.white };
+                mat.mainTexture = iconTex;
+                AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (!QppPackagePaths.IsImmutableRoot(AssetDatabase.GetAssetPath(mat)))
+            {
+                bool changed = false;
+                if (shader != null && mat.shader != shader)
+                {
+                    mat.shader = shader;
+                    changed = true;
+                }
+                if (iconTex != null && mat.mainTexture != iconTex)
+                {
+                    mat.mainTexture = iconTex;
+                    changed = true;
+                }
+                if (mat.color != Color.white)
+                {
+                    mat.color = Color.white;
+                    changed = true;
+                }
+                if (changed) EditorUtility.SetDirty(mat);
+            }
+            return mat;
+        }
+
+        private static readonly Color MintGreen = new Color(0.45f, 0.95f, 0.78f, 1f);
+
+        /// <summary>角の丸い板（ふちはミントグリーン）の絵を、板の縦横比に合わせて作り、それを貼った材質を返す。</summary>
+        private static Material CreateRoundedPlateMaterial(
+            string name, float worldW, float worldH, float radius, float border, Color fill, Color borderColor)
+        {
+            float ppw = Mathf.Min(256f / worldH, 2048f / worldW);
+            int w = Mathf.Max(8, Mathf.CeilToInt(worldW * ppw));
+            int h = Mathf.Max(8, Mathf.CeilToInt(worldH * ppw));
+            radius = Mathf.Min(radius, Mathf.Min(worldW, worldH) * 0.5f);
+            var pixels = new Color[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float px = ((x + 0.5f) / w - 0.5f) * worldW;
+                    float py = ((y + 0.5f) / h - 0.5f) * worldH;
+                    float qx = Mathf.Abs(px) - (worldW * 0.5f - radius);
+                    float qy = Mathf.Abs(py) - (worldH * 0.5f - radius);
+                    float mx = Mathf.Max(qx, 0f);
+                    float my = Mathf.Max(qy, 0f);
+                    float dist = Mathf.Sqrt(mx * mx + my * my) + Mathf.Min(Mathf.Max(qx, qy), 0f) - radius;   // 内側は負
+                    float coverage = Mathf.Clamp01(0.5f - dist * ppw);
+                    float edge = Mathf.Clamp01(0.5f + (dist + border) * ppw);
+                    Color c = Color.Lerp(fill, borderColor, edge);
+                    c.a = Mathf.Lerp(fill.a, 1f, edge) * coverage;
+                    pixels[y * w + x] = c;
+                }
+            }
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+            tex.SetPixels(pixels);
+            tex.Apply();
+            byte[] png = tex.EncodeToPNG();
+            Object.DestroyImmediate(tex);
+
+            // 生成した画像は材質と同じ書き込める場所に置く（パッケージとして入っていると Packages/ は書き換えられない。公開物にも入らない）。
+            string texPath = $"{QppPackagePaths.WritableMaterialsDir}/{name}.png";
+            System.IO.File.WriteAllBytes(System.IO.Path.GetFullPath(texPath), png);
+            AssetDatabase.ImportAsset(texPath, ImportAssetOptions.ForceUpdate);
+            var importer = AssetImporter.GetAtPath(texPath) as TextureImporter;
+            if (importer != null)
+            {
+                importer.textureType = TextureImporterType.Default;
+                importer.alphaIsTransparency = true;
+                importer.mipmapEnabled = false;
+                importer.wrapMode = TextureWrapMode.Clamp;
+                importer.filterMode = FilterMode.Bilinear;
+                importer.npotScale = TextureImporterNPOTScale.None;
+                importer.maxTextureSize = 2048;
+                importer.textureCompression = TextureImporterCompression.Uncompressed;
+                importer.SaveAndReimport();
+            }
+            var loaded = AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+
+            string matPath = $"{QppPackagePaths.WritableMaterialsDir}/{name}.mat";
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
+            Shader shader = Shader.Find("Sprites/Default");
+            if (mat == null)
+            {
+                mat = new Material(shader);
+                AssetDatabase.CreateAsset(mat, matPath);
+            }
+            mat.shader = shader;
+            mat.mainTexture = loaded;
+            mat.color = Color.white;
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        private static void SetSortingOrder(Renderer r, int order)
+        {
+            if (r != null) r.sortingOrder = order;
+        }
+
+        /// <summary>全言語・VR/デスクトップの案内文を組んで、描かれる範囲（textBounds）の最大の幅と高さを返す。</summary>
+        private static Vector2 MeasureHintTextBounds(TextMeshPro tmp)
+        {
+            int[] langs = { QppText.LANG_JA, QppText.LANG_EN, QppText.LANG_KO };
+            float maxW = 0f;
+            float maxH = 0f;
+            for (int l = 0; l < langs.Length; l++)
+            {
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    tmp.text = QppText.HintMessage(langs[l], mode == 0);
+                    tmp.ForceMeshUpdate(true, true);
+                    Vector3 size = tmp.textBounds.size;
+                    if (!float.IsNaN(size.x) && !float.IsInfinity(size.x) && size.x > maxW) maxW = size.x;
+                    if (!float.IsNaN(size.y) && !float.IsInfinity(size.y) && size.y > maxH) maxH = size.y;
+                }
+            }
+            return new Vector2(maxW, maxH);
+        }
+
+        private static float MeasureHintMaxLineEm()
+        {
+            int[] langs = { QppText.LANG_JA, QppText.LANG_EN, QppText.LANG_KO };
+            float maxEm = 0f;
+            for (int l = 0; l < langs.Length; l++)
+            {
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    string[] lines = QppText.HintMessage(langs[l], mode == 0).Split('\n');
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        float em = 0f;
+                        foreach (char ch in lines[i]) em += ch < 0x2E80 ? 0.6f : 1f;
+                        if (em > maxEm) maxEm = em;
+                    }
+                }
+            }
+            return maxEm;
         }
 
         /// <summary>
@@ -2332,19 +2958,25 @@ namespace Yakigura.QvPalette.Editor
         /// ツールの元の位置に置くスタンド。長押しでツールを元の位置に戻す（パネルの [戻す] ボタンの代わり）。
         /// 既にあれば位置・向きはそのまま（シーン上で置き直せる）。
         /// </summary>
-        private static void CreateToolStand(Transform parent, QppPaletteTool tool)
+        private static void CreateToolStand(Transform parent, QppPaletteTool tool, Transform existingStand = null, string standName = "ToolStand")
         {
             Transform toolTr = tool.transform;
-            bool existed = parent.Find("ToolStand") != null;
-            Transform standTr = GetOrCreateChild(parent, "ToolStand");
+            bool existed = existingStand != null || (parent != null && parent.Find(standName) != null);
+            Transform standTr = existingStand != null ? existingStand : parent != null
+                ? GetOrCreateChild(parent, standName) : new GameObject(standName).transform;
+            if (parent == null && existingStand == null)
+                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(standTr.gameObject, tool.gameObject.scene);
             if (!existed)
             {
-                // ツールの少し下に、見る人の方へ文字を向けて置く。
-                Vector3 toViewer = FindViewerPosition(toolTr.position) - toolTr.position;
-                toViewer.y = 0f;
-                if (toViewer.sqrMagnitude < 1e-4f) toViewer = Vector3.back;
-                standTr.SetPositionAndRotation(toolTr.position + Vector3.down * 0.07f,
-                    Quaternion.LookRotation(-toViewer.normalized, Vector3.up));
+                // ツールの少し下に、ツールの表（絵の具の面）と同じ側へ文字を向けて置く。
+                // 見る人ではなくツールの向きに合わせるので、ツールが別の向きに置かれていても、前後・左右がずれない。
+                Vector3 front = ToolFrontFlat(toolTr.rotation);
+                if (front == Vector3.zero)
+                {
+                    front = FindViewerPosition(toolTr.position) - toolTr.position;
+                    front.y = 0f;
+                }
+                standTr.SetPositionAndRotation(toolTr.position + Vector3.down * 0.07f, ToolStandRotation(front));
             }
             standTr.localScale = Vector3.one;
 
@@ -2508,6 +3140,37 @@ namespace Yakigura.QvPalette.Editor
             return mat;
         }
 
+        // ツールの板が水平から傾く角度（板の表は、見る人の方を向いて、少し上を向く）。
+        private const float ToolPlateTiltDegrees = 60f;
+
+        /// <summary>板の表（絵の具の面）が、水平方向の front の向きを向くツールの回転。板は水平から 60 度傾く。</summary>
+        public static Quaternion ToolRotationFacing(Vector3 front)
+        {
+            front.y = 0f;
+            if (front.sqrMagnitude < 1e-4f) front = Vector3.back;
+            front.Normalize();
+            float elevation = (90f - ToolPlateTiltDegrees) * Mathf.Deg2Rad;
+            Vector3 normal = front * Mathf.Cos(elevation) + Vector3.up * Mathf.Sin(elevation);
+            Vector3 along = Vector3.up * Mathf.Cos(elevation) - front * Mathf.Sin(elevation);
+            return Quaternion.LookRotation(along, normal);
+        }
+
+        /// <summary>ツールの板の表が向く、水平方向の向き。板がほぼ水平で決まらないときは、ゼロ。</summary>
+        public static Vector3 ToolFrontFlat(Quaternion toolRotation)
+        {
+            Vector3 normal = toolRotation * Vector3.up;
+            normal.y = 0f;
+            return normal.sqrMagnitude < 1e-4f ? Vector3.zero : normal.normalized;
+        }
+
+        /// <summary>台座の回転。文字（台座の -z 側）が、水平方向の front の向きに出る。</summary>
+        public static Quaternion ToolStandRotation(Vector3 front)
+        {
+            front.y = 0f;
+            if (front.sqrMagnitude < 1e-4f) front = Vector3.back;
+            return Quaternion.LookRotation(-front.normalized, Vector3.up);
+        }
+
         /// <summary>プレイヤーが立つ位置（ワールドのスポーン地点）。見つからなければツールの手前 1m。</summary>
         public static Vector3 FindViewerPosition(Vector3 toolPosition)
         {
@@ -2604,6 +3267,44 @@ namespace Yakigura.QvPalette.Editor
             // Transparent surfaces must not write depth in VR; stale depth can leave visible trails.
             mat.SetInt("_ZWrite", 0);
             mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        }
+
+        /// <summary>基準のツール以外の、シーン上のツール（複製など）。階層の順で並べる。</summary>
+        public static List<QppPaletteTool> FindExtraTools(QppPaletteTool primary)
+        {
+            var list = new List<QppPaletteTool>();
+            foreach (var t in Object.FindObjectsOfType<QppPaletteTool>(true))
+            {
+                if (t == primary || t.gameObject.scene != primary.gameObject.scene) continue;
+                list.Add(t);
+            }
+            list.Sort((a, b) => string.CompareOrdinal(GetHierarchyPath(a.transform), GetHierarchyPath(b.transform)));
+            return list;
+        }
+
+        /// <summary>そのツールにつながっている台座。なければ null。</summary>
+        public static QppToolStand FindStandOf(QppPaletteTool tool)
+        {
+            foreach (var s in Object.FindObjectsOfType<QppToolStand>(true))
+                if (s.gameObject.scene == tool.gameObject.scene && s.EditorTool == tool) return s;
+            return null;
+        }
+
+        private static string UniqueStandName(QppPaletteTool tool, Transform parent)
+        {
+            if (parent != null) return UniqueChildName(parent, "ToolStand");
+            var names = new HashSet<string>();
+            foreach (var root in tool.gameObject.scene.GetRootGameObjects()) names.Add(root.name);
+            string name = "ToolStand";
+            for (int i = 1; names.Contains(name); i++) name = $"ToolStand ({i})";
+            return name;
+        }
+
+        private static string UniqueChildName(Transform parent, string baseName)
+        {
+            string name = baseName;
+            for (int i = 1; parent.Find(name) != null; i++) name = $"{baseName} ({i})";
+            return name;
         }
 
         private static Transform GetOrCreateChild(Transform parent, string name)

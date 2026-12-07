@@ -93,6 +93,8 @@ namespace Yakigura.QvPalette
             languageSetting = setting;
         }
 
+        public QppPaletteTool EditorTool => tool;
+
         public void EditorSetUi(QppPaletteUI paletteUi)
         {
             ui = paletteUi;

@@ -266,7 +266,9 @@ namespace Yakigura.QvPalette
         {
             hitKind = 0;
             hitDistanceSquared = float.MaxValue;
-            QppSwatchButton[] swatches = ui.SwatchButtons;
+            // 使い方カードが開いている間は、カードの下にある色・お気に入り・太さには触れず、タブとボタンだけが反応する。
+            bool helpOpen = ui.IsHelpCardOpen;
+            QppSwatchButton[] swatches = helpOpen ? null : ui.SwatchButtons;
             if (swatches != null)
             {
                 for (int i = 0; i < swatches.Length; i++)
@@ -276,7 +278,7 @@ namespace Yakigura.QvPalette
                         ConsiderHit(x, y, FocusSwatch, sb.SlotIndex, sb.RectCenter, sb.RectSize);
                 }
             }
-            QppFavoriteButton[] favs = ui.FavoriteButtons;
+            QppFavoriteButton[] favs = helpOpen ? null : ui.FavoriteButtons;
             if (favs != null)
             {
                 for (int i = 0; i < favs.Length; i++)
@@ -287,12 +289,12 @@ namespace Yakigura.QvPalette
                 }
             }
             var ws = ui.WidthSlider;
-            if (Utilities.IsValid(ws) && InRect(x, y, ws.SliderCenter, ws.SliderSize))
+            if (!helpOpen && Utilities.IsValid(ws) && InRect(x, y, ws.SliderCenter, ws.SliderSize))
                 ConsiderHit(x, y, FocusSlider, 0, ws.SliderCenter, ws.SliderSize);
             var pss = ui.PenSizeSlider;
-            if (Utilities.IsValid(pss) && InRect(x, y, pss.SliderCenter, pss.SliderSize))
+            if (!helpOpen && Utilities.IsValid(pss) && InRect(x, y, pss.SliderCenter, pss.SliderSize))
                 ConsiderHit(x, y, FocusSlider, 1, pss.SliderCenter, pss.SliderSize);
-            QppWidthPresetButton[] presets = ui.WidthPresetButtons;
+            QppWidthPresetButton[] presets = helpOpen ? null : ui.WidthPresetButtons;
             if (presets != null)
             {
                 for (int i = 0; i < presets.Length; i++)
@@ -317,6 +319,8 @@ namespace Yakigura.QvPalette
 
         private bool HitTestTouch(int p, float x, float y)
         {
+            if (ui.IsHelpCardOpen) return HitTest(x, y);
+
             // Once a slider is armed, keep its original rect and drag continuation.
             // A neighboring button's margin must not steal an active drag.
             var ws = ui.WidthSlider;
@@ -336,6 +340,17 @@ namespace Yakigura.QvPalette
                 ConsiderHit(x, y, FocusSlider, 1, pss.SliderCenter, pss.SliderSize);
             if (hitKind != 0) return true;
             return HitTest(x, y);
+        }
+
+        public void CancelSliderTouches()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                sliderArmed[i] = false;
+                sliderHoverTimer[i] = 0f;
+                penSliderArmed[i] = false;
+                penSliderHoverTimer[i] = 0f;
+            }
         }
 
         private void SetFocus(int p, int kind, int index, Vector2 center, Vector2 size, float progress)

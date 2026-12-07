@@ -14,6 +14,15 @@ namespace Yakigura.QvPalette
         // 約 5mm（IndexOfWidth(0.005) = 134）
         public const int DEFAULT_WIDTH_INDEX = 134;
 
+        /// <summary>
+        /// 自分が持っているペンが複数あるとき、パレットを結びつけるペンの番号。右手のペンがあればそれを優先する。
+        /// firstHeldSlot = 持っているペンのうち番号が最小のもの（無ければ -1）、rightHandSlot = 右手で持っているペン（無ければ -1）。
+        /// </summary>
+        public static int ChooseHeldSlot(int firstHeldSlot, int rightHandSlot)
+        {
+            return rightHandSlot >= 0 ? rightHandSlot : firstHeldSlot;
+        }
+
         public static float WidthOf(int index)
         {
             return WidthOf(index, WIDTH_MIN, WIDTH_MAX);

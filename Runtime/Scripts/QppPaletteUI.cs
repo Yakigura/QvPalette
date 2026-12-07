@@ -36,6 +36,12 @@ namespace Yakigura.QvPalette
         [SerializeField] private TextMeshPro favoritesTitleText;
         [Tooltip("言語を切り替えるボタン（押した人だけに効く。選んだ言語は覚える）。")]
         [SerializeField] private QppControlButton languageButton;
+        [Tooltip("使い方カードを開閉する「？」ボタン（ローカルのみ）。")]
+        [SerializeField] private QppControlButton helpButton;
+        [SerializeField] private GameObject helpCardRoot;
+        [SerializeField] private TextMeshPro helpCardText;
+        [Tooltip("使い方カードの上のタブ（基本・色・太さ・大きさ・お気に入り・タグ）。")]
+        [SerializeField] private QppControlButton[] helpTabButtons;
         [SerializeField] private QppToolStand toolStand;
         [SerializeField] private TextMeshPro tagTitleText;
         [Tooltip("タグのページを切り替えるボタン（1 ページ 9 個）。")]
@@ -55,6 +61,11 @@ namespace Yakigura.QvPalette
         [SerializeField] private Color focusFullColor = new Color(1f, 1f, 1f, 0.55f);
         [SerializeField] private Color focusTriggeredColor = new Color(0.25f, 0.95f, 1f, 0.75f);
         [SerializeField] private QppPaletteTool paletteTool;
+        [Tooltip("ワールドに置いたツールすべて（Setup が登録する）。パネルは 1 つで、最後に開いたツールの場所に出る。")]
+        [SerializeField] private QppPaletteTool[] paletteTools;
+        [SerializeField] private QppToolStand[] toolStands;
+        [SerializeField] private QppHint hint;
+        private QppPaletteTool activeTool;
         [SerializeField] private QppControlButton[] controlButtons;
         [Tooltip("タグ絞り込みボタン。0 番は「すべて」、i 番はタグ i-1。")]
         [SerializeField] private QppControlButton[] tagButtons;
@@ -143,6 +154,8 @@ namespace Yakigura.QvPalette
 
         private int lastWidthTextIndex = -1;
         private bool isUserInVR;
+        private bool helpCardOpen;
+        private int helpTab;
 
         private const int GRAD_SLIDER = 16;
         private const int GRAD_FAVORITE_BASE = 17;
@@ -151,7 +164,23 @@ namespace Yakigura.QvPalette
         private int activeSlot = -1;
 
         public Transform PanelRoot => panelRoot;
-        public QppPaletteTool PaletteTool => paletteTool;
+        /// <summary>いまパネルを開いているツール（最後に開いたもの）。まだ開いていなければ、最初のツール。</summary>
+        public QppPaletteTool PaletteTool => Utilities.IsValid(activeTool) ? activeTool : paletteTool;
+
+        /// <summary>
+        /// ツールがパネルを開いたことを知らせる。パネルは 1 つなので、それまで開いていた別のツールは「閉じた」扱いに戻す
+        /// （そのままだと、次にそのツールを操作したとき、開く操作ではなく閉じる操作になってしまう）。
+        /// </summary>
+        public void _NotifyToolDeployed(QppPaletteTool tool)
+        {
+            activeTool = tool;
+            if (paletteTools == null) return;
+            for (int i = 0; i < paletteTools.Length; i++)
+            {
+                QppPaletteTool other = paletteTools[i];
+                if (Utilities.IsValid(other) && other != tool) other._MarkPanelClosedElsewhere();
+            }
+        }
         public int ActiveSlot => activeSlot;
 
         /// <summary>今このパレットがバインドされているペン。未バインドなら null。</summary>
@@ -175,6 +204,7 @@ namespace Yakigura.QvPalette
         public int CurrentWidthIndex => currentWidthIndex;
         public int CurrentSelectedStyleId => currentSelectedStyleId;
         public bool IsPinned => isPinned;
+        public bool IsHelpCardOpen => helpCardOpen;
 
         private void Start()
         {
@@ -209,6 +239,10 @@ namespace Yakigura.QvPalette
 
             if (Utilities.IsValid(pinIndicator))
                 pinIndicator.SetActive(isPinned);
+
+            helpCardOpen = false;
+            if (Utilities.IsValid(helpCardRoot))
+                helpCardRoot.SetActive(false);
 
             ApplyLanguage();
 
@@ -252,6 +286,13 @@ namespace Yakigura.QvPalette
             if (Utilities.IsValid(penSizeSlider)) penSizeSlider.RefreshLabel();
             if (Utilities.IsValid(toolStand)) toolStand.RefreshLanguage();
             if (Utilities.IsValid(paletteTool)) paletteTool.RefreshLanguage();
+            if (toolStands != null)
+                for (int i = 0; i < toolStands.Length; i++)
+                    if (Utilities.IsValid(toolStands[i])) toolStands[i].RefreshLanguage();
+            if (paletteTools != null)
+                for (int i = 0; i < paletteTools.Length; i++)
+                    if (Utilities.IsValid(paletteTools[i])) paletteTools[i].RefreshLanguage();
+            if (Utilities.IsValid(hint)) hint._RefreshLanguage();
             RefreshUI();
         }
 
@@ -274,6 +315,82 @@ namespace Yakigura.QvPalette
             languageButton.SetBackgroundColor(tagPlateColor);
         }
 
+        /// <summary>「？」ボタン: 使い方カードを開閉する（ローカルのみ・非同期）。</summary>
+        public void _ToggleHelp()
+        {
+            SetHelpCardOpen(!helpCardOpen);
+        }
+
+        /// <summary>使い方カードを閉じる。</summary>
+        public void _CloseHelp()
+        {
+            SetHelpCardOpen(false);
+        }
+
+        private void SetHelpCardOpen(bool open)
+        {
+            helpCardOpen = open;
+            if (open)
+            {
+                helpTab = 0;
+                QppPaletteTool tool = PaletteTool;
+                if (Utilities.IsValid(tool) && Utilities.IsValid(tool.PointerProbe))
+                    tool.PointerProbe.CancelSliderTouches();
+            }
+            if (Utilities.IsValid(helpCardRoot))
+            {
+                helpCardRoot.SetActive(open);
+            }
+            if (helpTabButtons != null)
+            {
+                for (int i = 0; i < helpTabButtons.Length; i++)
+                {
+                    if (Utilities.IsValid(helpTabButtons[i])) helpTabButtons[i].gameObject.SetActive(open);
+                }
+            }
+            if (open) RefreshHelpCardText();
+            RefreshHelpButton();
+        }
+
+        public void _HelpTab0() { SetHelpTab(0); }
+        public void _HelpTab1() { SetHelpTab(1); }
+        public void _HelpTab2() { SetHelpTab(2); }
+        public void _HelpTab3() { SetHelpTab(3); }
+        public void _HelpTab4() { SetHelpTab(4); }
+        public void _HelpTab5() { SetHelpTab(5); }
+
+        private void SetHelpTab(int tab)
+        {
+            if (!helpCardOpen) return;
+            helpTab = tab;
+            RefreshHelpCardText();
+        }
+
+        private void RefreshHelpCardText()
+        {
+            if (!Utilities.IsValid(helpCardText)) return;
+            var localPlayer = Networking.LocalPlayer;
+            bool isVR = Utilities.IsValid(localPlayer) && localPlayer.IsUserInVR();
+            int lang = CurrentLanguage();
+            helpCardText.text = QppText.HelpTabBody(lang, helpTab, isVR);
+            if (helpTabButtons == null) return;
+            for (int i = 0; i < helpTabButtons.Length; i++)
+            {
+                var tabButton = helpTabButtons[i];
+                if (!Utilities.IsValid(tabButton)) continue;
+                bool selected = i == helpTab;
+                tabButton.SetLabel(QppText.HelpTabLabel(lang, i), selected ? tagActiveColor : tagColor);
+                tabButton.SetBackgroundColor(selected ? tagActivePlateColor : tagPlateColor);
+            }
+        }
+
+        private void RefreshHelpButton()
+        {
+            if (!Utilities.IsValid(helpButton)) return;
+            helpButton.SetLabel("?", helpCardOpen ? tagActiveColor : tagColor);
+            helpButton.SetBackgroundColor(helpCardOpen ? tagActivePlateColor : tagPlateColor);
+        }
+
         /// <summary>パネルの固定の文字（見出し）を、言語に合わせて書く。</summary>
         private void ApplyLanguage()
         {
@@ -283,6 +400,7 @@ namespace Yakigura.QvPalette
             SetIndicatorText(busyIndicator, QppText.Syncing(lang));
             SetIndicatorText(readOnlyIndicator, QppText.InUse(lang));
             SetIndicatorText(fullIndicator, QppText.Full(lang));
+            RefreshHelpCardText();
         }
 
         private void OnEnable()
@@ -305,14 +423,16 @@ namespace Yakigura.QvPalette
         /// <summary>ツールの位置（パネルのローカル座標）。ツールが無ければパネルの少し下。</summary>
         private Vector3 ToolLocalPosition()
         {
-            if (Utilities.IsValid(paletteTool) && Utilities.IsValid(panelRoot))
-                return panelRoot.InverseTransformPoint(paletteTool.transform.position);
+            QppPaletteTool tool = PaletteTool;
+            if (Utilities.IsValid(tool) && Utilities.IsValid(panelRoot))
+                return panelRoot.InverseTransformPoint(tool.transform.position);
             return transitionDisplayPos + Vector3.down * 0.1f;
         }
 
         // Only the display moves: the panel pose stays where the tool put it, and touch is off until the end.
         public void _BeginShowTransition()
         {
+            if (Utilities.IsValid(hint)) hint._OnPaletteOpened();
             CacheTransitionRoot();
             transitionClosing = false;
             transitionActive = Utilities.IsValid(transitionDisplayRoot);
@@ -335,7 +455,8 @@ namespace Yakigura.QvPalette
 
             if (Utilities.IsValid(openEffect))
             {
-                if (Utilities.IsValid(paletteTool)) openEffect.transform.position = paletteTool.transform.position;
+                QppPaletteTool effectTool = PaletteTool;
+                if (Utilities.IsValid(effectTool)) openEffect.transform.position = effectTool.transform.position;
                 openEffect.Play();
             }
             collidersInitialized = false;
@@ -343,6 +464,7 @@ namespace Yakigura.QvPalette
 
         public void _BeginHideTransition()
         {
+            if (helpCardOpen) SetHelpCardOpen(false);
             CacheTransitionRoot();
             transitionClosing = true;
             transitionActive = Utilities.IsValid(transitionDisplayRoot);
@@ -362,7 +484,8 @@ namespace Yakigura.QvPalette
         private void UpdateTransition()
         {
             if (!transitionActive) return;
-            transitionElapsed += Time.deltaTime;
+            // 初回の表示で 1 フレームが長くなっても、動きが一気に飛ばないよう、進める時間に上限を付ける。
+            transitionElapsed += Mathf.Min(Time.deltaTime, 1f / 30f);
             float duration = transitionClosing ? hideSeconds : showSeconds;
             float t = duration > 0.001f ? Mathf.Clamp01(transitionElapsed / duration) : 1f;
 
@@ -552,16 +675,17 @@ namespace Yakigura.QvPalette
         {
             if (bindings == null || bindings.Length == 0) return;
 
-            int heldSlot = -1;
+            // 両手にペンを持っているときは、右手のペンを優先して結びつける。
+            int firstHeld = -1;
+            int rightHeld = -1;
             for (int i = 0; i < bindings.Length; i++)
             {
                 var b = bindings[i];
-                if (Utilities.IsValid(b) && b.IsHeldByLocalPlayer)
-                {
-                    heldSlot = i;
-                    break;
-                }
+                if (!Utilities.IsValid(b) || !b.IsHeldByLocalPlayer) continue;
+                if (firstHeld < 0) firstHeld = i;
+                if (rightHeld < 0 && b.IsHeldInRightHand) rightHeld = i;
             }
+            int heldSlot = QppCommon.ChooseHeldSlot(firstHeld, rightHeld);
 
             if (heldSlot >= 0)
             {
@@ -683,6 +807,7 @@ namespace Yakigura.QvPalette
             currentSelectedStyleId = styleId;
             ApplyToActivePen();
 
+            if (helpCardOpen) SetHelpCardOpen(false);
             RefreshUI();
         }
 
@@ -878,6 +1003,7 @@ namespace Yakigura.QvPalette
 
             if (ApplyToActivePen() && debugLog)
                 Debug.Log($"[QPP] Favorite {slot} applied (style={styleId}, width={widthIndex}).");
+            if (helpCardOpen) SetHelpCardOpen(false);
             RefreshUI();
         }
 
@@ -1209,9 +1335,10 @@ namespace Yakigura.QvPalette
 
         public void _CloseMenu()
         {
-            if (Utilities.IsValid(paletteTool))
+            QppPaletteTool closeTool = PaletteTool;
+            if (Utilities.IsValid(closeTool))
             {
-                paletteTool._ClosePanel();
+                closeTool._ClosePanel();
                 return;
             }
 
@@ -1230,9 +1357,10 @@ namespace Yakigura.QvPalette
 
         public void _OnResetToStandClicked()
         {
-            if (Utilities.IsValid(paletteTool))
+            QppPaletteTool resetTool = PaletteTool;
+            if (Utilities.IsValid(resetTool))
             {
-                paletteTool._ResetToSpawn();
+                resetTool._ResetToSpawn();
             }
             else
             {
@@ -1361,6 +1489,7 @@ namespace Yakigura.QvPalette
             RefreshFullIndicator();
             RefreshTagButtons();
             RefreshLanguageButton();
+            RefreshHelpButton();
 
             // 選択表示などで文字色を書き直すと不透明度が 1 に戻るので、次の Update で塗り直させる。
             appliedOpacity = -1f;
@@ -1621,6 +1750,14 @@ namespace Yakigura.QvPalette
             languageButton = button;
         }
 
+        public void EditorSetHelp(QppControlButton button, GameObject cardRoot, TextMeshPro cardText, QppControlButton[] tabButtons)
+        {
+            helpButton = button;
+            helpCardRoot = cardRoot;
+            helpCardText = cardText;
+            helpTabButtons = tabButtons;
+        }
+
         public void EditorSetToolStand(QppToolStand stand)
         {
             toolStand = stand;
@@ -1638,10 +1775,24 @@ namespace Yakigura.QvPalette
             paletteTool = pTool;
         }
 
+        /// <summary>ワールドに置いたツールと台座をすべて登録する。最初のツールを、基準のツールにする。</summary>
+        public void EditorSetTools(QppPaletteTool[] tools, QppToolStand[] stands)
+        {
+            paletteTools = tools;
+            toolStands = stands;
+            paletteTool = (tools != null && tools.Length > 0) ? tools[0] : null;
+            toolStand = (stands != null && stands.Length > 0) ? stands[0] : null;
+        }
+
         public void EditorSetPenSize(QppPenSizeSlider slider, QppPenSize[] sizes)
         {
             penSizeSlider = slider;
             penSizes = sizes;
+        }
+
+        public void EditorSetHint(QppHint h)
+        {
+            hint = h;
         }
 #endif
     }
