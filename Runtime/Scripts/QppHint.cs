@@ -40,6 +40,10 @@ namespace Yakigura.QvPalette
         [SerializeField] private float desktopBubbleScale = 4.5f;
         [SerializeField] private float vrBubbleScale = 6.0f;
 
+        // 壁・建物として扱うレイヤー（Default=0, Environment=11）。持っているペン（Pickup）などは含めない。
+        private const int VR_OBSTACLE_MASK = (1 << 0) | (1 << 11);
+        private const float VR_MIN_FRONT_DISTANCE = 0.35f;
+
         private const int STATE_IDLE = 0;
         private const int STATE_SHOWING = 1;
         private const int STATE_FADING_OUT = 2;
@@ -299,9 +303,20 @@ namespace Yakigura.QvPalette
                     flatForward = flatForward.normalized;
                 }
 
-                anchorPos = head.position + flatForward * vrFrontDistance + Vector3.up * vrVerticalOffset;
+                // 前方に壁や建物があるときは、その手前に寄せて、同じ見かけの大きさになるよう縮める
+                // （寄せないと、壁の向こう側に出て見えない）。
+                float frontDistance = vrFrontDistance;
+                RaycastHit hit;
+                if (vrFrontDistance > 0.01f
+                    && Physics.Raycast(head.position, flatForward, out hit, vrFrontDistance + 0.2f, VR_OBSTACLE_MASK, QueryTriggerInteraction.Ignore))
+                {
+                    frontDistance = Mathf.Clamp(hit.distance - 0.15f, VR_MIN_FRONT_DISTANCE, vrFrontDistance);
+                }
+
+                anchorPos = head.position + flatForward * frontDistance + Vector3.up * vrVerticalOffset;
                 upAxis = Vector3.up;
-                bubbleRoot.localScale = Vector3.one * vrBubbleScale;
+                float scaleRatio = vrFrontDistance > 0.01f ? frontDistance / vrFrontDistance : 1f;
+                bubbleRoot.localScale = Vector3.one * (vrBubbleScale * scaleRatio);
                 vrPoseLocked = true;
             }
             else
